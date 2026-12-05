@@ -1,0 +1,232 @@
+#!/bin/sh
+set -eu
+
+# Lightweight wrapper for the cells-dev CLI.
+# Downloads the matching release binary into .local/bin/ (git-ignored) on first use,
+# verifies SHA-256 against SHA256SUMS, and execs it transparently.
+# The archive digest is part of the cache path, so replaced same-version assets refresh naturally.
+#
+# Environment overrides:
+#   CELLS_DEV_BIN                 Use an existing local cells-dev binary directly
+#   CELLS_DEV_VERSION             Override version from VERSION file (e.g. v0.4.0)
+#   CELLS_DEV_CACHE_DIR           Override binary cache root (default: <repo>/.local/bin)
+#   CELLS_DEV_DOWNLOAD_BASE_URL   Override download base URL (default: GitHub Releases)
+
+resolve_script_dir() {
+    src="$1"
+    while [ -L "$src" ]; do
+        dir=$(CDPATH= cd -- "$(dirname -- "$src")" && pwd)
+        link=$(readlink "$src")
+        case "$link" in
+            /*) src="$link" ;;
+            *) src="$dir/$link" ;;
+        esac
+    done
+    CDPATH= cd -- "$(dirname -- "$src")" && pwd
+}
+
+SCRIPT_DIR=$(resolve_script_dir "$0")
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+
+detect_target() {
+    os=$(uname -s)
+    arch=$(uname -m)
+    case "$os/$arch" in
+        Darwin/arm64|Darwin/aarch64)
+            printf 'darwin-aarch64'
+            ;;
+        Linux/x86_64|Linux/amd64)
+            printf 'linux-x86_64'
+            ;;
+        *)
+            printf 'cells-dev: unsupported platform %s/%s (supported: darwin-aarch64, linux-x86_64).\n' "$os" "$arch" >&2
+            printf 'cells-dev: set CELLS_DEV_BIN=/path/to/cells-dev to use a locally built binary.\n' >&2
+            exit 1
+            ;;
+    esac
+}
+
+compute_sha256() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        printf 'cells-dev: neither shasum nor sha256sum is available to verify downloads.\n' >&2
+        exit 1
+    fi
+}
+
+lookup_checksum() {
+    sums_file="$1"
+    asset_name="$2"
+    if [ ! -f "$sums_file" ]; then
+        return 1
+    fi
+    awk -v target="$asset_name" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            file = $2
+            sub(/^\*/, "", file)
+            if (file == target) {
+                value = tolower($1)
+                found++
+            }
+        }
+        END { if (found == 1) print value; else exit 1 }
+    ' "$sums_file"
+}
+
+is_valid_sha256() {
+    case "$1" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+
+REPO_VERSION=""
+if [ -f "$REPO_ROOT/VERSION" ]; then
+    REPO_VERSION=$(tr -d ' \t\r\n' < "$REPO_ROOT/VERSION")
+fi
+
+VERSION="${CELLS_DEV_VERSION:-$REPO_VERSION}"
+if [ -z "$VERSION" ]; then
+    printf 'cells-dev: VERSION file is missing or empty and CELLS_DEV_VERSION is unset.\n' >&2
+    exit 1
+fi
+
+if ! printf '%s\n' "$VERSION" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+    printf 'cells-dev: invalid release version.\n' >&2
+    exit 1
+fi
+
+
+verify_identity() {
+    binary="$1"
+    if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
+        printf 'cells-dev: executable not found: %s\n' "$binary" >&2
+        exit 1
+    fi
+    identity=$("$binary" --version) || {
+        printf 'cells-dev: could not read developer program identity.\n' >&2
+        exit 1
+    }
+    if [ "$identity" != "cells-dev ${VERSION#v}" ]; then
+        printf 'cells-dev: developer program identity or version does not match %s.\n' "$VERSION" >&2
+        exit 1
+    fi
+}
+
+if [ -n "${CELLS_DEV_BIN:-}" ]; then
+    verify_identity "$CELLS_DEV_BIN"
+    if [ "$#" -eq 1 ] && [ "$1" = "--ensure" ]; then
+        printf '%s\n' "$CELLS_DEV_BIN"
+        exit 0
+    fi
+    exec "$CELLS_DEV_BIN" "$@"
+fi
+
+
+TARGET=$(detect_target)
+CACHE_ROOT="${CELLS_DEV_CACHE_DIR:-$REPO_ROOT/.local/bin}"
+ASSET="cells-dev-${VERSION}-${TARGET}.tar.gz"
+BASE_URL="${CELLS_DEV_DOWNLOAD_BASE_URL:-https://github.com/opncool/cells/releases/download/${VERSION}}"
+URL="${BASE_URL%/}/${ASSET}"
+SUMS_FILE="$REPO_ROOT/SHA256SUMS"
+TMP_DIR=""
+cleanup() {
+    if [ -n "$TMP_DIR" ]; then
+        rm -rf "$TMP_DIR"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ -n "${CELLS_DEV_VERSION:-}" ] && [ "$CELLS_DEV_VERSION" != "$REPO_VERSION" ]; then
+    if ! command -v curl >/dev/null 2>&1; then
+        printf 'cells-dev: curl is required to fetch checksums for %s.\n' "$VERSION" >&2
+        exit 1
+    fi
+    mkdir -p "$CACHE_ROOT"
+    TMP_DIR=$(mktemp -d "${CACHE_ROOT}/.lookup.XXXXXX")
+    SUMS_FILE="$TMP_DIR/SHA256SUMS"
+    printf 'cells-dev: fetching checksums for %s...\n' "$VERSION" >&2
+    curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 1 --retry-max-time 180 -o "$SUMS_FILE" "${BASE_URL%/}/SHA256SUMS"
+fi
+
+EXPECTED_SHA=$(lookup_checksum "$SUMS_FILE" "$ASSET" || true)
+if ! is_valid_sha256 "$EXPECTED_SHA"; then
+    printf 'cells-dev: no valid SHA-256 entry for %s in %s.\n' "$ASSET" "$SUMS_FILE" >&2
+    printf 'cells-dev: ensure release %s is published, or set CELLS_DEV_BIN=/path/to/cells-dev.\n' "$VERSION" >&2
+    exit 1
+fi
+
+CACHE_DIR="$CACHE_ROOT/$VERSION/$TARGET/$EXPECTED_SHA"
+BIN_PATH="$CACHE_DIR/cells-dev"
+
+if [ ! -x "$BIN_PATH" ]; then
+    if ! command -v curl >/dev/null 2>&1; then
+        printf 'cells-dev: curl is required to download %s.\n' "$VERSION" >&2
+        exit 1
+    fi
+    if ! command -v tar >/dev/null 2>&1; then
+        printf 'cells-dev: tar is required to extract %s.\n' "$VERSION" >&2
+        exit 1
+    fi
+
+    mkdir -p "$CACHE_DIR"
+    if [ -z "$TMP_DIR" ]; then
+        TMP_DIR=$(mktemp -d "${CACHE_DIR}/.dl.XXXXXX")
+    fi
+
+    TMP_TAR="$TMP_DIR/$ASSET"
+    printf 'cells-dev: downloading %s (%s)...\n' "$ASSET" "$VERSION" >&2
+    curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 1 --retry-max-time 180 -o "$TMP_TAR" "$URL"
+
+    ACTUAL_SHA=$(compute_sha256 "$TMP_TAR")
+    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+        printf 'cells-dev: checksum mismatch for %s\n  expected: %s\n  actual:   %s\n' "$ASSET" "$EXPECTED_SHA" "$ACTUAL_SHA" >&2
+        exit 1
+    fi
+
+    # Validate the complete archive before extracting a member. All entries must
+    # be root regular files; links, directories and unexpected programs fail.
+    tar -tzf "$TMP_TAR" > "$TMP_DIR/members"
+    if ! awk '
+        $0 == "cells-dev" || $0 == "LICENSE-MIT" || $0 == "LICENSE-APACHE" || $0 == "THIRD-PARTY-NOTICES.txt" {
+            if (seen[$0]++) exit 1
+            count++
+            next
+        }
+        { exit 1 }
+        END { if (count != 4) exit 1 }
+    ' "$TMP_DIR/members"; then
+        printf 'cells-dev: archive %s has unexpected or missing members.\n' "$ASSET" >&2
+        exit 1
+    fi
+    if ! tar -tvzf "$TMP_TAR" | awk 'substr($1,1,1) != "-" { bad=1 } END { exit bad }'; then
+        printf 'cells-dev: archive %s contains a non-regular file.\n' "$ASSET" >&2
+        exit 1
+    fi
+    tar -xzf "$TMP_TAR" -C "$TMP_DIR" cells-dev LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
+    verify_identity "$TMP_DIR/cells-dev"
+    mv -f "$TMP_DIR/cells-dev" "$BIN_PATH"
+    for notice in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do
+        mv -f "$TMP_DIR/$notice" "$CACHE_DIR/$notice"
+    done
+
+    rm -rf "$TMP_DIR"
+    TMP_DIR=""
+    printf 'cells-dev: cached %s -> %s\n' "$VERSION" "$BIN_PATH" >&2
+fi
+
+verify_identity "$BIN_PATH"
+cleanup
+trap - EXIT INT TERM
+
+if [ "$#" -eq 1 ] && [ "$1" = "--ensure" ]; then
+    printf '%s\n' "$BIN_PATH"
+    exit 0
+fi
+
+exec "$BIN_PATH" "$@"

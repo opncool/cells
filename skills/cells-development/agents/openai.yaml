@@ -1,0 +1,4 @@
+interface:
+  display_name: "cells-development"
+  short_description: "Build and verify Rust Wasm HTTP cells with Cells"
+  default_prompt: "使用 $cells-development 开发或修改 Cells cell, 并验证其真实业务行为."

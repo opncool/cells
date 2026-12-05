@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/opncool/cells/main/schema/cell.schema.json",
+  "title": "Cells project configuration",
+  "description": "Project settings read from cell.json. All fields are optional. The name defaults to the Cargo package name.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor schema reference."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,128}$",
+      "description": "Cell name. Defaults to the Cargo package name."
+    },
+    "auth": {
+      "type": "string",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "default": "private"
+    },
+    "cors": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow_origins": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u0020\\u007f]+$"
+              },
+              "uniqueItems": true,
+              "default": []
+            },
+            "allow_methods": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+              },
+              "uniqueItems": true,
+              "default": []
+            },
+            "allow_headers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+              },
+              "uniqueItems": true,
+              "default": []
+            },
+            "max_age_secs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          }
+        }
+      ],
+      "default": false
+    },
+    "env": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/environmentName"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[^\\u0000]*$"
+      },
+      "description": "Non-sensitive environment defaults. A name must not also appear in secrets.",
+      "default": {}
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/environmentName"
+      },
+      "uniqueItems": true,
+      "description": "Required secret variable names. Values are supplied locally and are never included in a code artifact.",
+      "default": []
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Maximum simultaneous requests."
+        },
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615,
+          "description": "CPU time budget in milliseconds."
+        },
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615,
+          "description": "Total request time limit in milliseconds."
+        },
+        "memory_mib": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Memory limit in mebibytes."
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615,
+          "description": "Maximum request or response body size in bytes."
+        }
+      },
+      "default": {}
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ephemeral",
+            "shared"
+          ],
+          "default": "ephemeral"
+        },
+        "max_concurrent_per_instance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "description": "Maximum simultaneous requests per shared instance."
+        },
+        "max_requests_per_instance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Maximum requests served before replacing a shared instance."
+        },
+        "instance_idle_ttl_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 3600000,
+          "description": "Idle time in milliseconds before releasing a shared instance."
+        }
+      },
+      "default": {}
+    }
+  },
+  "$defs": {
+    "environmentName": {
+      "type": "string",
+      "pattern": "^(?:CELLS_OWNER_SECRET|(?!CELLS_)[A-Za-z_][A-Za-z0-9_]*)$"
+    }
+  }
+}
